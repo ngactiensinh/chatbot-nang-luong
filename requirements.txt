@@ -1,15 +1,17 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
 streamlit
 google-generativeai
 langchain
 langchain-google-genai
 langchain-community
 langchain-core
-faiss-cpu
+langchain-text-splitters
 pypdf
 docx2txt
 supabase
-# Thêm vào requirements.txt của app (bản torch CPU nhẹ hơn nhiều so với mặc định)
---extra-index-url https://download.pytorch.org/whl/cpu
+pandas
+python-dateutil
+pillow
+numpy
 torch
 sentence-transformers
-numpy

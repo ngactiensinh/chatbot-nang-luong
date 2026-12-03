@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 TRỢ LÝ AI — GIẢI ĐÁP CHẾ ĐỘ NÂNG LƯƠNG (Ban Tuyên giáo Tỉnh ủy Tuyên Quang)
-Phiên bản 2.0 — nối với app Hồ sơ CBCC mới (GitHub Pages + Supabase Auth)
+Phiên bản 2.1 — tìm kiếm tài liệu bằng model embedding chạy ngay trong app (không tốn API)
 
 - Ai cũng hỏi được quy định chung (tài liệu trong thư mục Tai_lieu).
 - Tra cứu cá nhân phải đăng nhập bằng Mã cán bộ + mật khẩu của app Hồ sơ CBCC.
@@ -473,14 +473,49 @@ def tra_loi_danh_sach(ds, loai):
 
 
 # ==========================================
-# 8. GEMINI — tài liệu quy định (dùng chung) và đánh giá trước hạn (đã ẩn danh)
+# 8. TÀI LIỆU QUY ĐỊNH (embedding chạy tại chỗ) VÀ GEMINI (sinh câu trả lời)
 # ==========================================
-@st.cache_resource
+TEN_MODEL_EMBED = "intfloat/multilingual-e5-small"   # chạy ngay trong app, không gọi API, không tốn tiền
+
+
+@st.cache_resource(show_spinner=False)
+def model_embed():
+    from sentence_transformers import SentenceTransformer
+    return SentenceTransformer(TEN_MODEL_EMBED, device="cpu")
+
+
+class _BoTimKiem:
+    def __init__(self, kho, k):
+        self.kho, self.k = kho, k
+
+    def invoke(self, cau_hoi):
+        return self.kho.tim(cau_hoi, self.k)
+
+
+class KhoTaiLieu:
+    """Thay cho FAISS + Gemini embedding. Giữ nguyên cách gọi as_retriever(...).invoke(...) như cũ."""
+
+    def __init__(self, splits):
+        import numpy as np
+        self.np = np
+        self.splits = splits
+        self.vectors = model_embed().encode(
+            [f"passage: {d.page_content}" for d in splits],   # e5 bắt buộc có tiền tố "passage: "
+            batch_size=32, normalize_embeddings=True).astype(np.float32)
+
+    def tim(self, cau_hoi, k):
+        q = model_embed().encode(f"query: {cau_hoi}", normalize_embeddings=True).astype(self.np.float32)
+        diem = self.vectors @ q
+        return [self.splits[i] for i in self.np.argsort(-diem)[:k]]
+
+    def as_retriever(self, search_kwargs=None):
+        return _BoTimKiem(self, (search_kwargs or {}).get("k", 5))
+
+
+@st.cache_resource(show_spinner=False)
 def nap_tai_lieu():
     from langchain_community.document_loaders import PyPDFLoader, Docx2txtLoader, CSVLoader
     from langchain_text_splitters import RecursiveCharacterTextSplitter
-    from langchain_community.vectorstores import FAISS
-    from langchain_google_genai import GoogleGenerativeAIEmbeddings
     docs, thu_muc = [], "Tai_lieu"
     if not os.path.exists(thu_muc):
         os.makedirs(thu_muc)
@@ -498,7 +533,8 @@ def nap_tai_lieu():
     if not docs:
         return None
     splits = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200).split_documents(docs)
-    return FAISS.from_documents(splits, GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001"))
+    splits = [d for d in splits if d.page_content.strip()]
+    return KhoTaiLieu(splits)
 
 
 @st.cache_resource
@@ -721,7 +757,7 @@ if da_dang_nhap():
 else:
     st.markdown('<div class="trang-thai">Chưa đăng nhập: hỏi được các quy định chung về nâng lương. Muốn tra cứu thông tin cá nhân, bấm <b>Đăng nhập</b> ở trên.</div>', unsafe_allow_html=True)
 
-with st.spinner("Đang đồng bộ cơ sở dữ liệu quy định..."):
+with st.spinner("Đang nạp tài liệu quy định (lần đầu sau khi khởi động có thể mất 1–2 phút)..."):
     try:
         vectorstore = nap_tai_lieu()
     except Exception as e:
