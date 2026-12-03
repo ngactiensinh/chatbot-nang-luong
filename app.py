@@ -1,15 +1,17 @@
 # -*- coding: utf-8 -*-
 """
 TRỢ LÝ AI — GIẢI ĐÁP CHẾ ĐỘ NÂNG LƯƠNG (Ban Tuyên giáo Tỉnh ủy Tuyên Quang)
-Phiên bản 2.1 — tìm kiếm tài liệu bằng model embedding chạy ngay trong app (không tốn API)
+Phiên bản 2.2 — embedding chạy ngay trong app; viết câu trả lời bằng Groq miễn phí (dự phòng Gemini)
 
 - Ai cũng hỏi được quy định chung (tài liệu trong thư mục Tai_lieu).
 - Tra cứu cá nhân phải đăng nhập bằng Mã cán bộ + mật khẩu của app Hồ sơ CBCC.
   Cán bộ chỉ tra được của mình; quản trị viên tra được mọi người (do RLS của Supabase quyết định).
-- Dữ liệu gửi lên Gemini đã ẩn họ tên, không gửi ngày sinh, CCCD, nội dung kỷ luật.
+- Dữ liệu gửi lên dịch vụ AI (Groq/Gemini) đã ẩn họ tên, không gửi ngày sinh, CCCD, nội dung kỷ luật.
 
 Secrets cần có (Streamlit Cloud → Settings → Secrets):
-    GOOGLE_API_KEY    = "..."
+    GROQ_API_KEY      = "gsk_..."      # Groq miễn phí (console.groq.com) — có key này thì app dùng Groq
+    GROQ_MODEL        = "openai/gpt-oss-120b"   # không bắt buộc, đổi model nếu Groq ngừng hỗ trợ
+    GOOGLE_API_KEY    = "..."          # chỉ dùng khi KHÔNG có GROQ_API_KEY
     SUPABASE_URL      = "https://xxxx.supabase.co"      # project app Hồ sơ CBCC
     SUPABASE_ANON_KEY = "eyJ..."                         # khóa anon public, KHÔNG dùng service_role
     APP_HOSO_URL      = "https://ngactiensinh.github.io/hoso-cbcc/"   # không bắt buộc
@@ -32,12 +34,22 @@ os.environ["PYTHONIOENCODING"] = "utf-8"
 # 1. CẤU HÌNH
 # ==========================================
 try:
-    os.environ["GOOGLE_API_KEY"] = st.secrets["GOOGLE_API_KEY"]
     SUPABASE_URL = st.secrets["SUPABASE_URL"]
     SUPABASE_ANON_KEY = st.secrets["SUPABASE_ANON_KEY"]
 except Exception:
-    st.error("⚠️ Thiếu Secrets: cần GOOGLE_API_KEY, SUPABASE_URL, SUPABASE_ANON_KEY.")
+    st.error("⚠️ Thiếu Secrets: cần SUPABASE_URL, SUPABASE_ANON_KEY.")
     st.stop()
+GROQ_API_KEY = st.secrets.get("GROQ_API_KEY", "")
+GROQ_MODEL = st.secrets.get("GROQ_MODEL", "openai/gpt-oss-120b")
+if st.secrets.get("GOOGLE_API_KEY"):
+    os.environ["GOOGLE_API_KEY"] = st.secrets["GOOGLE_API_KEY"]
+if not GROQ_API_KEY and not st.secrets.get("GOOGLE_API_KEY"):
+    st.error("⚠️ Thiếu Secrets: cần GROQ_API_KEY (hoặc GOOGLE_API_KEY) để trả lời câu hỏi.")
+    st.stop()
+DUNG_GROQ = bool(GROQ_API_KEY)
+# Groq miễn phí giới hạn số token mỗi phút, nên đưa ít đoạn tài liệu hơn vào mỗi câu hỏi
+SO_DOAN_QUY_DINH = 6 if DUNG_GROQ else 15
+SO_DOAN_TRUOC_HAN = 8 if DUNG_GROQ else 25
 APP_HOSO_URL = st.secrets.get("APP_HOSO_URL", "https://ngactiensinh.github.io/hoso-cbcc/")
 THOI_GIAN_LAM_MOI = 60  # giây — dữ liệu cá nhân được đọc lại sau mỗi khoảng này
 
@@ -233,6 +245,10 @@ def dich_loi(e):
         return "Phiên đăng nhập đã hết hạn, đồng chí đăng nhập lại."
     if re.search(r"Failed|Connect|timed out", m, re.I):
         return "Không kết nối được máy chủ, thử lại sau ít phút."
+    if re.search(r"429|rate.?limit|too many requests|RESOURCE_EXHAUSTED", m, re.I):
+        return "Hệ thống trả lời đang quá tải (nhiều người hỏi cùng lúc). Đồng chí đợi khoảng 1 phút rồi hỏi lại."
+    if re.search(r"API.?key|invalid_api_key|UNAUTHENTICATED|401", m, re.I):
+        return "Khóa API của dịch vụ AI không hợp lệ. Đề nghị báo quản trị viên kiểm tra lại Secrets."
     return m
 
 
@@ -539,6 +555,9 @@ def nap_tai_lieu():
 
 @st.cache_resource
 def llm():
+    if DUNG_GROQ:
+        from langchain_groq import ChatGroq
+        return ChatGroq(model=GROQ_MODEL, temperature=0, api_key=GROQ_API_KEY, max_retries=2)
     from langchain_google_genai import ChatGoogleGenerativeAI
     return ChatGoogleGenerativeAI(model="gemini-2.5-flash", temperature=0)
 
@@ -611,7 +630,7 @@ def danh_gia_truoc_han(h, cau_hoi, vectorstore):
     quy_dinh = "Chưa có văn bản quy định liên quan trong thư mục Tai_lieu."
     if vectorstore is not None:
         truy_van = f"{an_ten(cau_hoi, h['ho_ten'])}\nThành tích khen thưởng:\n{khen}\nĐiều kiện, tiêu chuẩn, hình thức khen thưởng, danh hiệu thi đua để được xét nâng bậc lương trước thời hạn"
-        docs = vectorstore.as_retriever(search_kwargs={"k": 25}).invoke(truy_van)
+        docs = vectorstore.as_retriever(search_kwargs={"k": SO_DOAN_TRUOC_HAN}).invoke(truy_van)
         quy_dinh = "\n\n".join(d.page_content for d in docs) or quy_dinh
     chain = ChatPromptTemplate.from_template(MAU_TRUOC_HAN) | llm() | StrOutputParser()
     kq = chain.invoke({"hom_nay": ngay_vn(date.today()), "luong": luong, "khen_thuong": khen, "ky_luat": ky_luat,
@@ -624,7 +643,7 @@ def tra_loi_quy_dinh(cau_hoi, vectorstore):
         return "Hệ thống chưa có văn bản quy định trong thư mục Tai_lieu, nên chưa trả lời được câu hỏi này."
     from langchain_core.prompts import ChatPromptTemplate
     from langchain_core.output_parsers import StrOutputParser
-    docs = vectorstore.as_retriever(search_kwargs={"k": 15}).invoke(cau_hoi)
+    docs = vectorstore.as_retriever(search_kwargs={"k": SO_DOAN_QUY_DINH}).invoke(cau_hoi)
     chain = ChatPromptTemplate.from_template(MAU_QUY_DINH) | llm() | StrOutputParser()
     return chain.invoke({"context": "\n\n".join(d.page_content for d in docs), "question": cau_hoi})
 
