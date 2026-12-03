@@ -8,3 +8,8 @@ faiss-cpu
 pypdf
 docx2txt
 supabase
+# Thêm vào requirements.txt của app (bản torch CPU nhẹ hơn nhiều so với mặc định)
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+sentence-transformers
+numpy
